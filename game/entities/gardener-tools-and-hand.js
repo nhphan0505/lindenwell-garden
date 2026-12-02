@@ -1,7 +1,7 @@
 // Gardener hand controller: active tool, watering can tilt & droplet arc physics,
 // keyboard/mouse bed focus, floating harvest pops, and tactile particle emitters.
 
-import { TOOL_DEFS } from '../data/crops-and-seasons.js';
+import { TOOL_DEFS } from '../data/seasons-and-weather.js';
 import { GRID_COLS, GRID_ROWS } from '../simulation/garden-world.js';
 
 export class GardenerHandController {
@@ -99,46 +99,46 @@ export class GardenerHandController {
   }
 
   /**
-   * Seeds a live continuous arc of mid-air droplets (used for showcase freeze or active pouring).
+   * Seeds a live continuous arc of mid-air droplets cleanly offset so the watered plant stays visible.
    */
   seedMidPourArc(bedX, bedY) {
     this.activeTool = 'watering_can';
     this.isPouring = true;
     this.pourTimer = 1.2;
-    this.canTiltAngle = -0.62;
+    this.canTiltAngle = -0.58;
     this.pointerX = bedX;
     this.pointerY = bedY;
-    this.handX = bedX + 68;
-    this.handY = bedY - 56;
+    this.handX = bedX + 90;
+    this.handY = bedY - 36;
     this.waterDrops = [];
     this.splashRings = [];
 
-    const spoutX = this.handX - 50;
-    const spoutY = this.handY + 6;
-    for (let i = 0; i < 36; i++) {
-      const frac = i / 36;
-      const spread = (Math.sin(i * 4.7) * 0.5) * (10 + frac * 34);
-      const x = spoutX - frac * 42 + spread;
-      const y = spoutY + frac * 52 + frac * frac * 18 + Math.cos(i * 3.1) * 4;
+    const spoutX = this.handX - 58;
+    const spoutY = this.handY + 12;
+    for (let i = 0; i < 28; i++) {
+      const frac = i / 28;
+      const spread = Math.sin(i * 4.7) * 0.45 * (7 + frac * 22);
+      const x = spoutX - frac * 34 + spread;
+      const y = spoutY + frac * 42 + frac * frac * 12 + Math.cos(i * 3.1) * 2.5;
       this.waterDrops.push({
         x,
         y,
-        vx: -48 - (i % 5) * 8,
-        vy: 52 + frac * 90,
+        vx: -46 - (i % 5) * 7,
+        vy: 54 + frac * 86,
         gravity: 320,
         life: 0.45,
         maxLife: 0.65,
-        size: 2.4 + (i % 3) * 0.9,
-        targetY: bedY + 14,
+        size: 2.3 + (i % 3) * 0.85,
+        targetY: bedY + 28,
       });
     }
 
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4; i++) {
       this.splashRings.push({
-        x: bedX - 18 + i * 11,
-        y: bedY + 4 + (i % 2) * 9,
-        radius: 5 + i * 2.6,
-        maxRadius: 21,
+        x: bedX - 14 + i * 12,
+        y: bedY + 18 + (i % 2) * 8,
+        radius: 5 + i * 2.4,
+        maxRadius: 20,
         life: 0.34,
         maxLife: 0.48,
       });

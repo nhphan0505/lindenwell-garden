@@ -1,18 +1,21 @@
-// Ultra-tidy 4-edge Sunlit Botanical Vellum HUD controller:
-// Top Season Calendar Ribbon, Left Seed Satchel, Right Harvest Basket, Bottom Oak Tool Dock,
-// Bed Inspector pill, End-of-Day Morning Ledger, Workshop & 15-Crop Almanac, and Season Summary.
+// Ultra-tidy full-bleed Botanical HUD controller:
+// Top 4-Season Calendar & Fair Ribbon, Unified Bottom Oak Potting-Bench (Seed Satchel | Tools | Harvest Basket),
+// Bold Bed N-P-K & Empty-Bed Plant-Choice Advisor, Morning Ledger, Workshop/Orders/24-Crop Almanac & Season Ledger.
 
+import { CROP_BY_ID, HEIRLOOM_CROPS } from '../data/heirloom-crops.js';
 import {
-  CROP_BY_ID,
   DAYS_PER_SEASON,
   GARDEN_UPGRADES,
   GROWTH_STAGE_LABELS,
-  HEIRLOOM_CROPS,
   SEASONS,
   TOOL_DEFS,
-} from '../data/crops-and-seasons.js';
+} from '../data/seasons-and-weather.js';
 import { getCropIconDataUrl } from '../rendering/botanical-crop-sprites.js';
 import { loadBestAlmanacRecord } from '../simulation/garden-presets-and-save.js';
+import {
+  buildEmptyBedPlantingChoice,
+  evaluateOrderProgress,
+} from '../simulation/villager-orders-and-fair.js';
 
 const TOOL_SVG_ICONS = {
   trowel: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 9.5 21 3"/><path d="M12 12 3 21l2-9 5-5 9-2-7 7Z" fill="currentColor" fill-opacity="0.2"/></svg>`,
@@ -26,7 +29,6 @@ const TOOL_SVG_ICONS = {
 export class BotanicalHudView {
   constructor(callbacks) {
     this.callbacks = callbacks;
-    this.seedFilter = 'season';
     this.workshopTab = 'build';
 
     this.el = {
@@ -44,11 +46,10 @@ export class BotanicalHudView {
       btnAlmanac: document.getElementById('btn-almanac'),
       btnEndDay: document.getElementById('btn-end-day'),
       seedSeasonTag: document.getElementById('seed-season-tag'),
-      tabSeedsSeason: document.getElementById('tab-seeds-season'),
-      tabSeedsAll: document.getElementById('tab-seeds-all'),
+      btnAllSeeds: document.getElementById('btn-all-seeds'),
       seedList: document.getElementById('seed-list'),
       basketCountTag: document.getElementById('basket-count-tag'),
-      spotlightCropName: document.getElementById('spotlight-crop-name'),
+      btnDeliverOrder: document.getElementById('btn-deliver-order'),
       harvestList: document.getElementById('harvest-list'),
       btnSellAll: document.getElementById('btn-sell-all'),
       sellAllValue: document.getElementById('sell-all-value'),
@@ -74,6 +75,7 @@ export class BotanicalHudView {
       btnLedgerContinue: document.getElementById('btn-ledger-continue'),
       workshopOverlay: document.getElementById('workshop-overlay'),
       tabWsBuild: document.getElementById('tab-ws-build'),
+      tabWsOrders: document.getElementById('tab-ws-orders'),
       tabWsAlmanac: document.getElementById('tab-ws-almanac'),
       btnWorkshopClose: document.getElementById('btn-workshop-close'),
       workshopBody: document.getElementById('workshop-body'),
@@ -86,6 +88,7 @@ export class BotanicalHudView {
       btnSeasonRestart: document.getElementById('btn-season-restart'),
     };
 
+    this.activeOrderId = null;
     this.bindEvents();
   }
 
@@ -95,40 +98,27 @@ export class BotanicalHudView {
     this.el.btnEndDay.addEventListener('click', () => this.callbacks.onEndDay());
     this.el.btnAudio.addEventListener('click', () => this.callbacks.onToggleAudio());
     this.el.btnAlmanac.addEventListener('click', () => this.openWorkshop('almanac'));
+    this.el.btnAllSeeds.addEventListener('click', () => this.openWorkshop('almanac'));
     this.el.btnWorkshop.addEventListener('click', () => this.openWorkshop('build'));
     this.el.btnWorkshopClose.addEventListener('click', () => this.closeWorkshop());
     this.el.btnSellAll.addEventListener('click', () => this.callbacks.onSellAll());
+    this.el.btnDeliverOrder.addEventListener('click', () => {
+      if (this.activeOrderId) this.callbacks.onDeliverOrder(this.activeOrderId);
+    });
     this.el.btnLedgerContinue.addEventListener('click', () => this.callbacks.onDismissLedger());
     this.el.btnSeasonNext.addEventListener('click', () => this.callbacks.onAdvanceSeason());
     this.el.btnSeasonRestart.addEventListener('click', () => this.callbacks.onStartNewGame());
 
-    this.el.tabSeedsSeason.addEventListener('click', () => {
-      this.seedFilter = 'season';
-      this.el.tabSeedsSeason.classList.add('active');
-      this.el.tabSeedsAll.classList.remove('active');
+    const setWsTab = (tab) => {
+      this.workshopTab = tab;
+      this.el.tabWsBuild.classList.toggle('active', tab === 'build');
+      this.el.tabWsOrders.classList.toggle('active', tab === 'orders');
+      this.el.tabWsAlmanac.classList.toggle('active', tab === 'almanac');
       this.callbacks.onRequestSync();
-    });
-
-    this.el.tabSeedsAll.addEventListener('click', () => {
-      this.seedFilter = 'all';
-      this.el.tabSeedsAll.classList.add('active');
-      this.el.tabSeedsSeason.classList.remove('active');
-      this.callbacks.onRequestSync();
-    });
-
-    this.el.tabWsBuild.addEventListener('click', () => {
-      this.workshopTab = 'build';
-      this.el.tabWsBuild.classList.add('active');
-      this.el.tabWsAlmanac.classList.remove('active');
-      this.callbacks.onRequestSync();
-    });
-
-    this.el.tabWsAlmanac.addEventListener('click', () => {
-      this.workshopTab = 'almanac';
-      this.el.tabWsAlmanac.classList.add('active');
-      this.el.tabWsBuild.classList.remove('active');
-      this.callbacks.onRequestSync();
-    });
+    };
+    this.el.tabWsBuild.addEventListener('click', () => setWsTab('build'));
+    this.el.tabWsOrders.addEventListener('click', () => setWsTab('orders'));
+    this.el.tabWsAlmanac.addEventListener('click', () => setWsTab('almanac'));
   }
 
   setScreenMode(mode, hasSave = false) {
@@ -149,6 +139,7 @@ export class BotanicalHudView {
   openWorkshop(tab = 'build') {
     this.workshopTab = tab;
     this.el.tabWsBuild.classList.toggle('active', tab === 'build');
+    this.el.tabWsOrders.classList.toggle('active', tab === 'orders');
     this.el.tabWsAlmanac.classList.toggle('active', tab === 'almanac');
     this.el.workshopOverlay.classList.remove('hidden');
     this.callbacks.onRequestSync();
@@ -192,7 +183,7 @@ export class BotanicalHudView {
     this.el.ledgerStatsRow.innerHTML = `
       <div class="ledger-stat-box"><span>Ripe Beds</span><strong class="tabular">${report.maturedCrops}</strong></div>
       <div class="ledger-stat-box"><span>Grew Overnight</span><strong class="tabular">${report.progressedCrops}</strong></div>
-      <div class="ledger-stat-box"><span>Auto-Watered</span><strong class="tabular">${report.rainBeds + report.sprinklerBeds}</strong></div>
+      <div class="ledger-stat-box"><span>Auto-Watered</span><strong class="tabular">${report.rainBeds + report.sprinklerBeds + (report.dripBeds || 0)}</strong></div>
       <div class="ledger-stat-box"><span>Honey Jars</span><strong class="tabular">${report.honeyHarvested}</strong></div>
     `;
 
@@ -201,35 +192,34 @@ export class BotanicalHudView {
       .join('');
 
     this.el.ledgerMarketNote.innerHTML = `
-      <strong>Market Chalkboard Spotlight (+35%):</strong>
-      ${report.spotlightCrop.name} is selling at <strong>${report.spotlightPrice.price}g</strong> each today!
+      <strong>Market Surge (+35%):</strong>
+      ${report.spotlightCrop.name} is fetching <strong>${report.spotlightPrice.price}g</strong> each today!
     `;
   }
 
   showSeasonSummary(summary) {
     this.el.seasonSummaryTitle.textContent = `${summary.fairName} Complete`;
     this.el.seasonSummaryMedal.textContent = summary.medal;
+    const nextLabel = summary.nextSeasonName ? `Play ${summary.nextSeasonName}` : 'Play Next Season';
+    this.el.btnSeasonNext.textContent = nextLabel;
     this.el.seasonSummaryDesc.textContent =
       summary.earnedGold >= summary.goalGold
-        ? `Your sunlit terrace dazzled the ${summary.fairName}! Fresh heirloom seeds await for the coming season.`
-        : `You tended Lindenwell Terrace faithfully through ${summary.seasonName}. Carry your structures, soil care, and gold forward into the next season!`;
+        ? `Your terrace swept the ${summary.fairName}! Carry your irrigation, Glasshouse, living N-P-K soil, and heirloom purse into ${summary.nextSeasonName || 'the next season'}.`
+        : `You tended Lindenwell Terrace faithfully through ${summary.seasonName}. Carry your structures, N-P-K loam, and gold into ${summary.nextSeasonName || 'the next season'}!`;
 
     this.el.seasonSummaryStats.innerHTML = `
       <div class="ledger-stat-box"><span>Season Gold</span><strong class="tabular">${summary.earnedGold}g</strong></div>
-      <div class="ledger-stat-box"><span>Fair Goal</span><strong class="tabular">${summary.goalGold}g</strong></div>
+      <div class="ledger-stat-box"><span>Orders Done</span><strong class="tabular">${summary.ordersDone ?? 0} / ${summary.ordersTotal ?? 2}</strong></div>
       <div class="ledger-stat-box"><span>Harvests</span><strong class="tabular">${summary.harvestCount}</strong></div>
-      <div class="ledger-stat-box"><span>Species Grown</span><strong class="tabular">${summary.speciesCount} / 15</strong></div>
+      <div class="ledger-stat-box"><span>Soil N-P-K</span><strong class="tabular">${summary.avgSoil ?? 84}%</strong></div>
     `;
   }
 
-  /**
-   * Synchronizes every HUD surface with the live GardenWorldState and GardenerHandController.
-   */
   syncAll(world, hand) {
     const season = world.getSeasonDef();
     this.el.app.dataset.season = world.seasonId;
 
-    // 1. Top Season Calendar & Weather Ribbon
+    // 1. Top 4-Season Calendar & Weather Ribbon
     this.el.seasonBadge.textContent = season.badgeLabel;
     this.el.seasonBadge.className = `season-badge season-${world.seasonId}`;
     this.el.dayCounter.textContent = `Day ${world.day} / ${DAYS_PER_SEASON}`;
@@ -256,110 +246,44 @@ export class BotanicalHudView {
     this.el.weatherTomorrow.querySelector('.weather-icon').textContent = nextW.symbol;
     this.el.weatherTomorrow.querySelector('.weather-name').textContent = nextW.shortName;
 
-    // Goal & Gold
     this.el.goalTitle.textContent = season.fairName;
     this.el.goalNumbers.textContent = `${world.seasonEarnedGold}/${season.goalGold}g`;
     const pct = Math.min(100, Math.round((world.seasonEarnedGold / Math.max(1, season.goalGold)) * 100));
     this.el.goalBarFill.style.width = `${pct}%`;
     this.el.goldValue.textContent = `${world.gold}g`;
 
-    // 2. Left Seed Satchel Drawer
+    // 2. Bottom-Left Horizontal Seed Satchel Tray (5 legible full-name packets + All 24 shop)
     this.el.seedSeasonTag.textContent = season.name;
-    const shownSeeds = HEIRLOOM_CROPS.filter((crop) =>
-      this.seedFilter === 'all' ? true : crop.seasons.includes(world.seasonId),
-    );
+    const seasonal = HEIRLOOM_CROPS.filter((crop) => crop.seasons.includes(world.seasonId)).slice(0, 5);
     this.el.seedList.innerHTML = '';
-    for (const crop of shownSeeds) {
+    for (const crop of seasonal) {
       const qty = world.seeds[crop.id] || 0;
-      const inSeason = crop.seasons.includes(world.seasonId);
       const isSelected = hand.activeSeedId === crop.id && hand.activeTool === 'seeds';
-      const row = document.createElement('div');
-      row.className = `seed-packet-row${isSelected ? ' active' : ''}${inSeason ? '' : ' off-season'}`;
-      row.dataset.cropId = crop.id;
-
-      const traitMark = crop.pollinatorAura ? '✿ Bee' : crop.regrowDays > 0 ? '↻ Multi' : crop.frostHardy ? '❄ Hardy' : '';
-      row.innerHTML = `
+      const chip = document.createElement('div');
+      chip.className = `seed-chip${isSelected ? ' active' : ''}`;
+      chip.title = `${crop.name} (${crop.daysToGrow}d · ${crop.traitTag}) — Click to sow, click price to buy`;
+      chip.innerHTML = `
         <img class="crop-badge-img" src="${getCropIconDataUrl(crop.id)}" alt="${crop.shortName}" />
-        <div class="seed-info">
-          <span class="seed-name">${crop.shortName}</span>
-          <span class="seed-meta">
-            <span>${crop.daysToGrow}d</span>
-            ${traitMark ? `<span class="seed-trait-dot">${traitMark}</span>` : ''}
-          </span>
-        </div>
-        <div class="seed-controls">
-          <span class="seed-qty tabular${qty === 0 ? ' empty' : ''}">x${qty}</span>
-          <button class="seed-buy-btn tabular" type="button" title="Buy 1 ${crop.name} seed for ${crop.seedCost}g">+${crop.seedCost}g</button>
+        <div class="seed-chip-info">
+          <span class="seed-chip-name">${crop.shortName}</span>
+          <div class="seed-chip-meta">
+            <span class="seed-qty tabular${qty === 0 ? ' empty' : ''}">x${qty}</span>
+            <button class="seed-buy-btn tabular" type="button" title="Buy 1 ${crop.name} seed for ${crop.seedCost}g">${crop.seedCost}g</button>
+          </div>
         </div>
       `;
-
-      row.addEventListener('click', (ev) => {
+      chip.addEventListener('click', (ev) => {
         if (ev.target.closest('.seed-buy-btn')) return;
         this.callbacks.onSelectSeed(crop.id);
       });
-
-      row.querySelector('.seed-buy-btn').addEventListener('click', (ev) => {
+      chip.querySelector('.seed-buy-btn').addEventListener('click', (ev) => {
         ev.stopPropagation();
         this.callbacks.onBuySeed(crop.id);
       });
-
-      this.el.seedList.appendChild(row);
+      this.el.seedList.appendChild(chip);
     }
 
-    // 3. Right Harvest Basket & Market Trends
-    const totalHarvestItems = world.getHarvestTotalCount();
-    const totalHarvestValue = world.getHarvestTotalValue();
-    this.el.basketCountTag.textContent = `${totalHarvestItems}`;
-    const spotCrop = world.weatherMarket.getSpotlightCrop();
-    const spotInfo = world.weatherMarket.getPriceInfo(spotCrop.id);
-    this.el.spotlightCropName.textContent = `${spotCrop.shortName} · ${spotInfo.price}g ▲`;
-
-    this.el.harvestList.innerHTML = '';
-    const harvestEntries = Object.entries(world.harvest).filter(
-      ([, bucket]) => (bucket.normal || 0) + (bucket.starred || 0) > 0,
-    );
-
-    if (harvestEntries.length === 0) {
-      this.el.harvestList.innerHTML = `
-        <div class="basket-empty-state">
-          Harvest ripe Stage 5 crops with <strong>Basket [4]</strong> to sell at today's market rates.
-        </div>
-      `;
-    } else {
-      for (const [itemId, bucket] of harvestEntries) {
-        const def = world.getItemDisplayDef(itemId);
-        if (!def) continue;
-        const pInfo = world.weatherMarket.getPriceInfo(itemId);
-        const qty = (bucket.normal || 0) + (bucket.starred || 0);
-        const trendCls = pInfo.delta > 0 ? 'trend-up' : pInfo.delta < 0 ? 'trend-down' : 'trend-flat';
-        const trendText = pInfo.delta > 0 ? `▲+${pInfo.delta}g` : pInfo.delta < 0 ? `▼${pInfo.delta}g` : '•';
-
-        const row = document.createElement('div');
-        row.className = 'harvest-item-row';
-        row.title = `Click to sell 1 ${def.name} (${pInfo.price}g base, ★ +35%)`;
-        row.innerHTML = `
-          <img class="crop-badge-img" src="${getCropIconDataUrl(itemId)}" alt="${def.shortName}" />
-          <div class="seed-info">
-            <span class="seed-name">${def.shortName}</span>
-            <span class="harvest-price-line tabular">
-              <span>${pInfo.price}g</span>
-              <span class="${trendCls}">${trendText}</span>
-            </span>
-          </div>
-          <div class="harvest-count-pill tabular">
-            <div>x${qty}</div>
-            ${bucket.starred > 0 ? `<div class="harvest-star-badge">★${bucket.starred}</div>` : ''}
-          </div>
-        `;
-        row.addEventListener('click', () => this.callbacks.onSellItem(itemId));
-        this.el.harvestList.appendChild(row);
-      }
-    }
-
-    this.el.btnSellAll.disabled = totalHarvestItems === 0;
-    this.el.sellAllValue.textContent = `${totalHarvestValue}g`;
-
-    // 4. Bottom Centered Oak Tool Dock
+    // 3. Bottom-Center Hand Tools
     this.el.toolSlots.innerHTML = '';
     for (const tool of TOOL_DEFS) {
       const btn = document.createElement('button');
@@ -386,12 +310,63 @@ export class BotanicalHudView {
       this.el.toolSlots.appendChild(btn);
     }
 
-    // 5. Workshop & Botanical Almanac Modal content (when open)
+    // 4. Bottom-Right Harvest Basket Tray & Inset Sell All
+    const totalHarvestItems = world.getHarvestTotalCount();
+    const totalHarvestValue = world.getHarvestTotalValue();
+    this.el.basketCountTag.textContent = `${totalHarvestItems}`;
+
+    const activeOrder = world.getActiveOrder();
+    if (activeOrder) {
+      this.activeOrderId = activeOrder.id;
+      const prog = evaluateOrderProgress(activeOrder, world.harvest);
+      this.el.btnDeliverOrder.classList.toggle('hidden', !prog.ready);
+      this.el.btnDeliverOrder.textContent = `Deliver +${activeOrder.rewardGold}g ★`;
+    } else {
+      this.el.btnDeliverOrder.classList.add('hidden');
+    }
+
+    this.el.harvestList.innerHTML = '';
+    const harvestEntries = Object.entries(world.harvest).filter(
+      ([, bucket]) => (bucket.normal || 0) + (bucket.starred || 0) > 0,
+    );
+
+    if (harvestEntries.length === 0) {
+      this.el.harvestList.innerHTML = `
+        <div class="basket-empty-state">
+          Pick ripe crops with <strong>Basket [4]</strong> to fill orders or sell at market rates.
+        </div>
+      `;
+    } else {
+      for (const [itemId, bucket] of harvestEntries.slice(0, 4)) {
+        const def = world.getItemDisplayDef(itemId);
+        if (!def) continue;
+        const pInfo = world.weatherMarket.getPriceInfo(itemId);
+        const qty = (bucket.normal || 0) + (bucket.starred || 0);
+        const trendCls = pInfo.delta > 0 ? 'trend-up' : pInfo.delta < 0 ? 'trend-down' : 'trend-flat';
+        const arrow = pInfo.delta > 0 ? '▲' : pInfo.delta < 0 ? '▼' : '';
+
+        const chip = document.createElement('div');
+        chip.className = 'harvest-chip';
+        chip.title = `Click to sell 1 ${def.name} (${pInfo.price}g base, ★ +35%)`;
+        chip.innerHTML = `
+          <img class="crop-badge-img" src="${getCropIconDataUrl(itemId)}" alt="${def.shortName}" />
+          <div class="harvest-chip-info tabular">
+            <span class="harvest-chip-top"><span>x${qty}</span>${bucket.starred > 0 ? `<span class="harvest-star-badge">★${bucket.starred}</span>` : ''}</span>
+            <span class="harvest-price-line ${trendCls}">${pInfo.price}g${arrow}</span>
+          </div>
+        `;
+        chip.addEventListener('click', () => this.callbacks.onSellItem(itemId));
+        this.el.harvestList.appendChild(chip);
+      }
+    }
+
+    this.el.btnSellAll.disabled = totalHarvestItems === 0;
+    this.el.sellAllValue.textContent = `${totalHarvestValue}g`;
+
     if (!this.el.workshopOverlay.classList.contains('hidden')) {
       this.renderWorkshopBody(world);
     }
 
-    // 6. Live Bed Inspector pill
     this.syncBedInspector(world, hand);
   }
 
@@ -404,28 +379,40 @@ export class BotanicalHudView {
     }
 
     this.el.bedInspector.classList.remove('hidden');
+    const nVal = Math.round(bed.soil.nitrogen ?? bed.soil.fertility ?? 80);
+    const pVal = Math.round(bed.soil.phosphorus ?? bed.soil.fertility ?? 80);
+    const kVal = Math.round(bed.soil.potassium ?? bed.soil.fertility ?? 80);
+    const avgNpk = Math.round((nVal + pVal + kVal) / 3);
+    const soilTier = avgNpk >= 78 ? 'Rich NPK' : avgNpk >= 52 ? 'Balanced NPK' : 'Low NPK';
+    const mText = bed.soil.waterlogged ? `${Math.round(bed.soil.moisture)}% Wet!` : `${Math.round(bed.soil.moisture)}%`;
+
+    this.el.inspMoisture.textContent = `Water ${mText}`;
+    this.el.inspFertility.textContent = `Soil ${avgNpk}% (${soilTier})`;
+
     if (bed.crop) {
       const def = CROP_BY_ID[bed.crop.cropId];
       const stageLabel = bed.crop.withered ? 'Withered' : GROWTH_STAGE_LABELS[bed.crop.stage] || 'Growing';
       this.el.inspTitle.textContent = def ? def.name : `Bed #${bed.id + 1}`;
       this.el.inspStage.textContent = `Stage ${bed.crop.stage + 1}/5 · ${stageLabel}`;
+
+      const tags = [];
+      if (bed.pollinated) tags.push('★ Pollinated');
+      if (bed.soil.compostDays > 0) tags.push(`Compost ${bed.soil.compostDays}d`);
+      if (bed.hasDripLine) tags.push('Drip Line');
+      if (bed.hasCloche) tags.push('Cloche');
+      if (bed.glasshouseCovered) tags.push('Glasshouse');
+      if (bed.hasSprinkler) tags.push('Sprinkler');
+      if (bed.hasBeehive) tags.push('Beehive');
+      if (bed.soil.pests > 0.2) tags.push('Pests [6]');
+      this.el.inspExtra.textContent = tags.join(' · ');
     } else {
-      this.el.inspTitle.textContent = `Cedar Bed #${bed.id + 1}`;
-      this.el.inspStage.textContent = bed.soil.weeds > 0.2 ? 'Weeds (Use Trowel)' : 'Ready to Sow';
+      const advice = buildEmptyBedPlantingChoice(world, bed);
+      this.el.inspTitle.textContent = `Empty Bed #${bed.id + 1}`;
+      this.el.inspStage.textContent = bed.soil.weeds > 0.2 ? 'Clear Weeds [1]' : `${advice?.daysLeft ?? 12}d Left`;
+      this.el.inspExtra.textContent = advice
+        ? `${advice.fast.label}  vs  ${advice.season.label}`
+        : 'Ready to Sow [2]';
     }
-
-    const mText = bed.soil.waterlogged ? `${Math.round(bed.soil.moisture)}% Wet!` : `${Math.round(bed.soil.moisture)}%`;
-    this.el.inspMoisture.textContent = `Water ${mText}`;
-    this.el.inspFertility.textContent = `Soil ${Math.round(bed.soil.fertility)}%`;
-
-    const tags = [];
-    if (bed.pollinated) tags.push('★ Pollinated');
-    if (bed.soil.compostDays > 0) tags.push(`Compost ${bed.soil.compostDays}d`);
-    if (bed.hasCloche) tags.push('Glass Cloche');
-    if (bed.hasSprinkler) tags.push('Sprinkler');
-    if (bed.hasBeehive) tags.push('Beehive');
-    if (bed.soil.pests > 0.2) tags.push('Pests (Shears)');
-    this.el.inspExtra.textContent = tags.join(' · ');
   }
 
   renderWorkshopBody(world) {
@@ -434,7 +421,8 @@ export class BotanicalHudView {
       for (const upg of GARDEN_UPGRADES) {
         const ownedOnce =
           (upg.id === 'can_upgrade' && world.maxWaterCan >= 16) ||
-          (upg.id === 'terrace_expand' && world.terraceExpanded);
+          (upg.id === 'terrace_expand' && world.terraceExpanded) ||
+          (upg.id === 'glasshouse' && world.hasGlasshouse);
         const inBag = world.structuresInventory[upg.id] || 0;
 
         const card = document.createElement('div');
@@ -462,22 +450,69 @@ export class BotanicalHudView {
       return;
     }
 
-    // 15-Crop Botanical Almanac View
+    if (this.workshopTab === 'orders') {
+      this.el.workshopBody.innerHTML = '';
+      for (const order of world.orders) {
+        const prog = evaluateOrderProgress(order, world.harvest);
+        const card = document.createElement('div');
+        card.className = 'workshop-card';
+        card.innerHTML = `
+          <div>
+            <div class="ws-card-head">
+              <strong>${order.title}</strong>
+              <span class="ws-cost tabular">+${order.rewardGold}g · +${order.ribbonPoints}★</span>
+            </div>
+            <p class="ws-card-desc"><em>${order.villager}</em> — ${order.blurb}</p>
+            <div class="order-req-list" style="margin-top:6px;">
+              ${prog.items
+                .map(
+                  (it) =>
+                    `<span class="order-req-chip${it.met || order.completed ? ' met' : ''}">${it.shortName}: ${Math.min(it.have, it.need)}/${it.need}</span>`,
+                )
+                .join('')}
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span class="mini-tag">${order.completed ? '✓ Completed' : prog.ready ? 'Ready to Deliver!' : 'In Progress'}</span>
+            <button class="ws-buy-btn" type="button" ${!prog.ready ? 'disabled' : ''}>
+              ${order.completed ? 'Delivered' : `Deliver (+${order.rewardGold}g)`}
+            </button>
+          </div>
+        `;
+        card.querySelector('.ws-buy-btn').addEventListener('click', () => {
+          this.callbacks.onDeliverOrder(order.id);
+        });
+        this.el.workshopBody.appendChild(card);
+      }
+      return;
+    }
+
+    // 24-Crop Botanical Almanac & Direct Seed Shop across all 4 seasons
     const grid = document.createElement('div');
     grid.className = 'almanac-grid';
     for (const crop of HEIRLOOM_CROPS) {
       const priceInfo = world.weatherMarket.getPriceInfo(crop.id);
+      const qty = world.seeds[crop.id] || 0;
       const card = document.createElement('div');
       card.className = 'almanac-card';
       card.innerHTML = `
         <img class="crop-badge-img" src="${getCropIconDataUrl(crop.id)}" alt="${crop.name}" />
-        <div class="almanac-card-info">
-          <strong>${crop.name}</strong>
+        <div class="almanac-card-info" style="flex:1;">
+          <strong>${crop.name} (x${qty})</strong>
           <div>${crop.seasons.map((s) => s[0].toUpperCase() + s.slice(1)).join(' / ')} · ${crop.daysToGrow}d</div>
           <div>Seed ${crop.seedCost}g → Today ${priceInfo.price}g</div>
-          <div style="color:#2d6134;font-weight:700;">${crop.traitTag}</div>
+          <div style="color:#1c5b30;font-weight:800;">${crop.traitTag}</div>
+          <div style="margin-top:4px;display:flex;gap:5px;">
+            <button class="seed-buy-btn btn-almanac-buy" type="button">Buy (${crop.seedCost}g)</button>
+            <button class="seed-buy-btn btn-almanac-equip" type="button">Equip Seed</button>
+          </div>
         </div>
       `;
+      card.querySelector('.btn-almanac-buy').addEventListener('click', () => this.callbacks.onBuySeed(crop.id));
+      card.querySelector('.btn-almanac-equip').addEventListener('click', () => {
+        this.callbacks.onSelectSeed(crop.id);
+        this.closeWorkshop();
+      });
       grid.appendChild(card);
     }
     this.el.workshopBody.innerHTML = '';

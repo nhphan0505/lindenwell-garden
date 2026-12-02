@@ -1,16 +1,15 @@
-// Master garden simulation state: 12-to-16 raised cedar beds, 5 crop growth stages, structures,
-// pollination auras, seed satchel, harvest basket, seasonal milestones, and overnight advanceDay().
+// Master garden simulation state: 12-to-16 raised cedar beds, 24 heirloom crops across 4 seasons,
+// living N-P-K soil & crop rotation, Drip Lines, Sprinklers, Beehives, Glasshouses, Villager Orders,
+// Harvest Fair ribbons, and overnight advanceDay().
 
+import { CROP_BY_ID, HEIRLOOM_CROPS, getCropsForSeason } from '../data/heirloom-crops.js';
 import {
-  CROP_BY_ID,
   DAYS_PER_SEASON,
   GARDEN_UPGRADES,
   GROWTH_STAGE_LABELS,
-  HEIRLOOM_CROPS,
   SEASONS,
   SEASON_ORDER,
-  getCropsForSeason,
-} from '../data/crops-and-seasons.js';
+} from '../data/seasons-and-weather.js';
 import {
   COMPOST_COST_GOLD,
   applyCompostToSoil,
@@ -19,10 +18,22 @@ import {
   applyWateringToSoil,
   carrySoilToNextDay,
   computeOvernightGrowthFactor,
+  computeOverallFertility,
   createSoilBedState,
   depleteSoilAfterHarvest,
+  evaluateCropRotation,
 } from './soil-and-moisture.js';
-import { HONEY_ITEM_ID, MARKET_EXTRA_ITEMS, WeatherAndMarketEngine, createSeededRng } from './weather-and-market.js';
+import {
+  HONEY_ITEM_ID,
+  MARKET_EXTRA_ITEMS,
+  WeatherAndMarketEngine,
+  createSeededRng,
+} from './weather-and-market.js';
+import {
+  createSeasonOrdersState,
+  evaluateOrderProgress,
+  getActiveVillagerOrder,
+} from './villager-orders-and-fair.js';
 
 export const GRID_COLS = 4;
 export const GRID_ROWS = 4;
@@ -56,15 +67,17 @@ export class GardenWorldState {
     this.gold = 95;
     this.seasonEarnedGold = 0;
     this.seasonHarvestCount = 0;
+    this.seasonRibbons = 0;
     this.totalEarnedGold = 0;
     this.totalHarvests = 0;
+    this.totalOrdersCompleted = 0;
     this.harvestedSpecies = new Set();
 
     this.maxWaterCan = 10;
     this.waterCanLevel = 10;
     this.terraceExpanded = false;
+    this.hasGlasshouse = false;
 
-    // Seed satchel counts by crop id
     this.seeds = {};
     for (const crop of HEIRLOOM_CROPS) {
       this.seeds[crop.id] = 0;
@@ -74,15 +87,17 @@ export class GardenWorldState {
     this.seeds.linden_lavender = 3;
     this.seeds.hearth_tomato = 2;
     this.seeds.treble_pea = 2;
+    this.seeds.gilded_sunburst = 2;
 
-    // Harvest basket: { [itemId]: { normal: number, starred: number } }
     this.harvest = {};
     this.structuresInventory = {
+      drip_line: 0,
       sprinkler: 0,
       beehive: 0,
       cloche: 0,
     };
     this.pendingPlacementStructure = null;
+    this.orders = createSeasonOrdersState(this.seasonId);
 
     this.beds = [];
     for (let row = 0; row < GRID_ROWS; row++) {
@@ -96,18 +111,20 @@ export class GardenWorldState {
           soil: createSoilBedState({
             tilled: true,
             moisture: 36 + ((id * 7) % 16),
-            fertility: 76 + ((id * 5) % 14),
+            nitrogen: 78 + ((id * 5) % 14),
+            phosphorus: 76 + ((id * 3) % 14),
+            potassium: 80 + ((id * 7) % 12),
           }),
           crop: null,
-          // Placeable structures attached to this bed
+          hasDripLine: false,
           hasSprinkler: false,
           hasBeehive: false,
           hasCloche: false,
           beehiveCharge: 0,
-          // Derived daily aura flags
           pollinated: false,
           pestProtected: false,
           sprinklerCovered: false,
+          glasshouseCovered: false,
           visualShake: 0,
         });
       }
@@ -154,15 +171,19 @@ export class GardenWorldState {
     return list;
   }
 
+  getActiveOrder() {
+    return getActiveVillagerOrder(this.orders);
+  }
+
   /**
-   * Recomputes pollination auras (blooming flowers & beehives), pest-ward zones (marigolds & mint),
-   * and sprinkler coverage across every unlocked raised cedar bed.
+   * Recomputes pollination rings, pest-ward zones, sprinkler arcs, and glasshouse warmth coverage.
    */
   recomputeAdjacencyAuras() {
     for (const bed of this.beds) {
       bed.pollinated = false;
       bed.pestProtected = false;
       bed.sprinklerCovered = bed.hasSprinkler;
+      bed.glasshouseCovered = this.hasGlasshouse && bed.row === 0;
     }
 
     for (const bed of this.beds) {
@@ -215,11 +236,14 @@ export class GardenWorldState {
     if (!bed.soil.tilled) bed.soil.tilled = true;
 
     const inSeason = def.seasons.includes(this.seasonId);
-    if (!inSeason && !bed.hasCloche) {
-      return { ok: false, reason: `${def.shortName} needs ${def.seasons.join('/')} or a Glass Cloche` };
+    const sheltered = bed.hasCloche || bed.glasshouseCovered;
+    if (!inSeason && !sheltered) {
+      return {
+        ok: false,
+        reason: `${def.shortName} grows in ${def.seasons.join('/')} (or inside a Glass Cloche / Glasshouse)`,
+      };
     }
 
-    // Convenience auto-buy if satchel is at 0 and player can afford the seed
     let autoBought = false;
     if ((this.seeds[cropId] || 0) <= 0) {
       if (this.gold >= def.seedCost) {
@@ -232,6 +256,7 @@ export class GardenWorldState {
       this.seeds[cropId] -= 1;
     }
 
+    const rot = evaluateCropRotation(bed.soil, def);
     bed.crop = {
       cropId,
       growthDays: 0,
@@ -239,12 +264,13 @@ export class GardenWorldState {
       plantedDay: this.totalDaysPlayed,
       harvestCount: 0,
       pollinatedBonus: bed.pollinated,
+      rotatedBonus: rot.status === 'rotated' || rot.status === 'restorative',
       withered: false,
       swayPhase: this.rng() * Math.PI * 2,
     };
     bed.visualShake = 0.35;
     this.recomputeAdjacencyAuras();
-    return { ok: true, bed, crop: def, autoBought };
+    return { ok: true, bed, crop: def, autoBought, rotationStatus: rot.status };
   }
 
   waterBed(bedId) {
@@ -306,7 +332,6 @@ export class GardenWorldState {
       bed.visualShake = 0.25;
       return { ...res, bed };
     }
-    // Pruning healthy multi-harvest crops gives a small vigor boost if not yet ripe
     if (bed.crop) {
       const def = CROP_BY_ID[bed.crop.cropId];
       if (def && bed.crop.stage < 4 && !bed.crop.prunedToday) {
@@ -336,20 +361,21 @@ export class GardenWorldState {
     }
 
     const isPollinated = bed.pollinated || bed.crop.pollinatedBonus;
-    const isRichSoil = bed.soil.fertility >= 70 || bed.soil.compostDays > 0;
+    const isRichSoil = computeOverallFertility(bed.soil) >= 72 || bed.soil.compostDays > 0;
+    const rotBoost = bed.crop.rotatedBonus ? 0.14 : 0;
     let quantity = def.yieldBase;
     if (isPollinated && (this.rng() < 0.55 || def.yieldBase === 1)) {
       quantity += 1;
     }
 
-    const isStarred = isPollinated || (isRichSoil && this.rng() < 0.45);
+    const isStarred = isPollinated || (isRichSoil && this.rng() < 0.45 + rotBoost);
     this.addHarvestItem(def.id, quantity, isStarred);
 
     this.seasonHarvestCount += quantity;
     this.totalHarvests += quantity;
     this.harvestedSpecies.add(def.id);
 
-    depleteSoilAfterHarvest(bed.soil, def.fertilityDraw);
+    depleteSoilAfterHarvest(bed.soil, def);
     bed.visualShake = 0.42;
 
     let regrows = false;
@@ -371,6 +397,7 @@ export class GardenWorldState {
       quantity,
       starred: isStarred,
       regrows,
+      nitrogenFixed: def.nitrogenFixer,
     };
   }
 
@@ -383,6 +410,49 @@ export class GardenWorldState {
     } else {
       this.harvest[itemId].normal += qty;
     }
+  }
+
+  consumeHarvestItem(itemId, qty) {
+    const bucket = this.harvest[itemId];
+    if (!bucket) return false;
+    const total = (bucket.normal || 0) + (bucket.starred || 0);
+    if (total < qty) return false;
+    let remaining = qty;
+    const takeNormal = Math.min(bucket.normal || 0, remaining);
+    bucket.normal -= takeNormal;
+    remaining -= takeNormal;
+    if (remaining > 0) {
+      bucket.starred -= remaining;
+    }
+    if (bucket.normal + bucket.starred <= 0) {
+      delete this.harvest[itemId];
+    }
+    return true;
+  }
+
+  deliverVillagerOrder(orderId) {
+    const order = this.orders.find((o) => o.id === orderId);
+    if (!order || order.completed) return { ok: false, reason: 'Order already filled' };
+    const prog = evaluateOrderProgress(order, this.harvest);
+    if (!prog.ready) return { ok: false, reason: 'Harvest required crops first' };
+
+    for (const req of order.requires) {
+      this.consumeHarvestItem(req.itemId, req.qty);
+    }
+
+    order.completed = true;
+    this.gold += order.rewardGold;
+    this.seasonEarnedGold += order.rewardGold;
+    this.totalEarnedGold += order.rewardGold;
+    this.seasonRibbons += order.ribbonPoints;
+    this.totalOrdersCompleted += 1;
+
+    return {
+      ok: true,
+      order,
+      earned: order.rewardGold,
+      ribbons: order.ribbonPoints,
+    };
   }
 
   getHarvestTotalCount() {
@@ -464,6 +534,9 @@ export class GardenWorldState {
     if (upg.id === 'terrace_expand' && this.terraceExpanded) {
       return { ok: false, reason: 'All 16 Heritage Beds already unlocked' };
     }
+    if (upg.id === 'glasshouse' && this.hasGlasshouse) {
+      return { ok: false, reason: 'Conservatory Glasshouse already built' };
+    }
     if (this.gold < upg.cost) {
       return { ok: false, reason: `Need ${upg.cost}g for ${upg.name}` };
     }
@@ -483,6 +556,12 @@ export class GardenWorldState {
       return { ok: true, upgrade: upg, immediate: true };
     }
 
+    if (upg.id === 'glasshouse') {
+      this.hasGlasshouse = true;
+      this.recomputeAdjacencyAuras();
+      return { ok: true, upgrade: upg, immediate: true };
+    }
+
     this.structuresInventory[upg.id] = (this.structuresInventory[upg.id] || 0) + 1;
     this.pendingPlacementStructure = upg.id;
     return { ok: true, upgrade: upg, immediate: false, placementMode: upg.id };
@@ -495,7 +574,10 @@ export class GardenWorldState {
       return { ok: false, reason: 'No craft structure selected' };
     }
 
-    if (structureId === 'sprinkler') {
+    if (structureId === 'drip_line') {
+      if (bed.hasDripLine) return { ok: false, reason: 'Bed already has a Copper Drip Line' };
+      bed.hasDripLine = true;
+    } else if (structureId === 'sprinkler') {
       if (bed.hasSprinkler) return { ok: false, reason: 'Bed already has a Copper Sprinkler' };
       bed.hasSprinkler = true;
     } else if (structureId === 'beehive') {
@@ -517,13 +599,16 @@ export class GardenWorldState {
     return { ok: true, bed, structureId };
   }
 
+  getAverageSoilFertility() {
+    const unlocked = this.beds.filter((b) => b.unlocked);
+    if (unlocked.length === 0) return 80;
+    const sum = unlocked.reduce((acc, b) => acc + computeOverallFertility(b.soil), 0);
+    return Math.round(sum / unlocked.length);
+  }
+
   /**
-   * Executes a complete overnight simulation step:
-   * - Carries living soil moisture, compost mulch, drainage, weeds & pests to the next day
-   * - Applies Copper Sprinkler auto-watering & Beehive wildflower honey harvests
-   * - Advances every hydrated crop smoothly through its 5 botanical growth stages
-   * - Rolls tomorrow's Market Chalkboard Spotlight & price shifts
-   * - Triggers Season Summary cleanly at the end of Day 12
+   * Executes an overnight simulation step carrying moisture, N-P-K fertility, drip/sprinkler watering,
+   * crop growth across all 5 stages, beehive honey production, and market updates.
    */
   advanceDay() {
     const closingSeasonId = this.seasonId;
@@ -554,6 +639,7 @@ export class GardenWorldState {
       frostStalled: 0,
       waterloggedStalled: 0,
       sprinklerBeds: 0,
+      dripBeds: 0,
       rainBeds: 0,
       honeyHarvested: 0,
       weedsAppeared: 0,
@@ -561,7 +647,6 @@ export class GardenWorldState {
       events: [],
     };
 
-    // 1. Evaluate overnight crop growth using yesterday's watered soil + dawn weather
     for (const bed of this.beds) {
       if (!bed.unlocked) continue;
       if (bed.crop && !bed.crop.withered) {
@@ -570,15 +655,16 @@ export class GardenWorldState {
           bed.crop.prunedToday = false;
           const prevStage = computeCropStage(bed.crop, def);
           const inSeason = def.seasons.includes(nextSeasonId);
+          const sheltered = bed.hasCloche || bed.glasshouseCovered;
 
-          if (isSeasonEnd && !inSeason && !bed.hasCloche) {
+          if (isSeasonEnd && !inSeason && !sheltered) {
             bed.crop.withered = true;
           } else if (prevStage < 4) {
             const { factor, stalledReason } = computeOvernightGrowthFactor(
               bed.soil,
               def,
               dawnWeather,
-              { hasCloche: bed.hasCloche, isInSeason: inSeason },
+              { hasCloche: bed.hasCloche, hasGlasshouse: bed.glasshouseCovered, isInSeason: inSeason },
             );
 
             if (stalledReason === 'dry') report.dryStalled += 1;
@@ -602,7 +688,6 @@ export class GardenWorldState {
         }
       }
 
-      // 2. Beehive wildflower honey production every 2 days
       if (bed.hasBeehive) {
         bed.beehiveCharge += 1;
         if (bed.beehiveCharge >= 2) {
@@ -612,75 +697,80 @@ export class GardenWorldState {
         }
       }
 
-      // 3. Soil moisture, drainage, compost & weed/pest carry-over to dawn
       const soilDelta = carrySoilToNextDay(bed.soil, {
         weatherDef: dawnWeather,
         hasCrop: Boolean(bed.crop),
         hasSprinkler: bed.sprinklerCovered,
+        hasDripLine: bed.hasDripLine,
         hasCloche: bed.hasCloche,
+        hasGlasshouse: bed.glasshouseCovered,
         pestProtected: bed.pestProtected,
         rng: this.rng,
       });
 
       if (soilDelta.sprinklerWatered) report.sprinklerBeds += 1;
+      if (soilDelta.dripWatered) report.dripBeds += 1;
       if (soilDelta.rainWatered) report.rainBeds += 1;
       if (soilDelta.weedSpawned) report.weedsAppeared += 1;
       if (soilDelta.pestSpawned) report.pestsAppeared += 1;
     }
 
-    // Build human-friendly morning almanac notes
     if (report.maturedCrops > 0) {
-      report.events.push(`${report.maturedCrops} heirloom bed${report.maturedCrops > 1 ? 's' : ''} ripened and are ready to harvest!`);
+      report.events.push(`${report.maturedCrops} heirloom bed${report.maturedCrops > 1 ? 's' : ''} ripened for harvest!`);
     }
     if (report.progressedCrops > report.maturedCrops) {
       const growing = report.progressedCrops - report.maturedCrops;
-      report.events.push(`${growing} plant${growing > 1 ? 's' : ''} visibly grew to a new stage overnight.`);
+      report.events.push(`${growing} plant${growing > 1 ? 's' : ''} advanced to a new growth stage overnight.`);
     }
     if (report.rainBeds > 0) {
-      report.events.push(`Morning rainshowers automatically watered ${report.rainBeds} garden beds.`);
+      report.events.push(`Morning showers watered ${report.rainBeds} garden beds automatically.`);
     }
-    if (report.sprinklerBeds > 0) {
-      report.events.push(`Copper Sprinklers misted ${report.sprinklerBeds} beds at sunrise.`);
+    if (report.sprinklerBeds + report.dripBeds > 0) {
+      report.events.push(`Irrigation nourished ${report.sprinklerBeds + report.dripBeds} beds at sunrise.`);
     }
     if (report.honeyHarvested > 0) {
-      report.events.push(`Cedar Beehive produced ${report.honeyHarvested} jar${report.honeyHarvested > 1 ? 's' : ''} of ★ Linden Honey.`);
+      report.events.push(`Cedar Beehive yielded ${report.honeyHarvested} jar${report.honeyHarvested > 1 ? 's' : ''} of ★ Linden Honey.`);
     }
     if (report.dryStalled > 0) {
-      report.events.push(`${report.dryStalled} dry bed${report.dryStalled > 1 ? 's' : ''} slowed down — pour water with the Copper Can!`);
+      report.events.push(`${report.dryStalled} dry bed${report.dryStalled > 1 ? 's' : ''} slowed — pour water with the Copper Can!`);
     }
     if (report.frostStalled > 0) {
-      report.events.push(`Dew frost chilled ${report.frostStalled} tender bed${report.frostStalled > 1 ? 's' : ''}. Glass Cloches shield against frost.`);
+      report.events.push(`Frost chilled ${report.frostStalled} tender bed${report.frostStalled > 1 ? 's' : ''}. Glass Cloches & Glasshouse protect crops.`);
     }
     if (report.waterloggedStalled > 0) {
-      report.events.push(`${report.waterloggedStalled} overwatered bed${report.waterloggedStalled > 1 ? 's' : ''} slowed; soil drained gently overnight.`);
+      report.events.push(`${report.waterloggedStalled} overwatered bed${report.waterloggedStalled > 1 ? 's' : ''} drained gently overnight.`);
     }
     if (report.weedsAppeared > 0 || report.pestsAppeared > 0) {
-      report.events.push(`Garden upkeep: ${report.weedsAppeared} weed sprout(s), ${report.pestsAppeared} pest cluster(s) spotted.`);
+      report.events.push(`Upkeep: ${report.weedsAppeared} weed(s), ${report.pestsAppeared} pest cluster(s) appeared.`);
     }
     if (report.events.length === 0) {
-      report.events.push('Peaceful dawn across Lindenwell Terrace. Soil moisture carried cleanly overnight.');
+      report.events.push('Peaceful dawn across Lindenwell Terrace. Moisture and N-P-K loam carried overnight.');
     }
 
-    // Advance calendar clock & roll new Market prices
     if (!isSeasonEnd) {
       this.day = nextDay;
       this.totalDaysPlayed += 1;
       this.weatherMarket.rollDailyMarketPrices(this.seasonId, this.day);
     } else {
-      // Save season summary data before transitioning on user click
       const seasonDef = this.getSeasonDef();
+      const ordersDone = this.orders.filter((o) => o.completed).length;
+      const nextSeasonDef = SEASONS[nextSeasonId] || SEASONS.spring;
       report.seasonSummary = {
         seasonId: closingSeasonId,
         seasonName: seasonDef.name,
+        nextSeasonName: nextSeasonDef.name,
         fairName: seasonDef.fairName,
         earnedGold: this.seasonEarnedGold,
         goalGold: seasonDef.goalGold,
         harvestCount: this.seasonHarvestCount,
-        goalHarvests: seasonDef.goalHarvests,
+        ordersDone,
+        ordersTotal: this.orders.length,
+        avgSoil: this.getAverageSoilFertility(),
         speciesCount: this.harvestedSpecies.size,
+        ribbons: this.seasonRibbons,
         medal:
-          this.seasonEarnedGold >= seasonDef.goalGold * 1.25
-            ? 'Master Botanist Ribbon'
+          this.seasonEarnedGold >= seasonDef.goalGold * 1.2 || this.seasonRibbons >= 3
+            ? 'Grand Botanical Ribbon'
             : this.seasonEarnedGold >= seasonDef.goalGold
               ? 'Golden Trowel Medal'
               : 'Terrace Steward Crest',
@@ -703,11 +793,13 @@ export class GardenWorldState {
     this.totalDaysPlayed += 1;
     this.seasonEarnedGold = 0;
     this.seasonHarvestCount = 0;
+    this.seasonRibbons = 0;
+    this.orders = createSeasonOrdersState(this.seasonId);
 
-    // Gift 3 starter seeds of the new season's signature crops so players transition smoothly
     const seasonal = getCropsForSeason(this.seasonId);
-    if (seasonal[0]) this.seeds[seasonal[0].id] = (this.seeds[seasonal[0].id] || 0) + 3;
-    if (seasonal[1]) this.seeds[seasonal[1].id] = (this.seeds[seasonal[1].id] || 0) + 2;
+    if (seasonal[0]) this.seeds[seasonal[0].id] = (this.seeds[seasonal[0].id] || 0) + 4;
+    if (seasonal[1]) this.seeds[seasonal[1].id] = (this.seeds[seasonal[1].id] || 0) + 3;
+    if (seasonal[2]) this.seeds[seasonal[2].id] = (this.seeds[seasonal[2].id] || 0) + 2;
 
     this.weatherMarket.generateSeasonForecast(this.seasonId);
     this.weatherMarket.rollDailyMarketPrices(this.seasonId, 1);

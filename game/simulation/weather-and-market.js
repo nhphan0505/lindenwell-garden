@@ -1,13 +1,7 @@
-// Seeded weather forecasting across full 12-day seasons and dynamic daily farmers' market pricing.
+// Seeded 4-season weather forecasting (12 days/season) and dynamic daily farmers' market pricing.
 
-import {
-  CROP_BY_ID,
-  DAYS_PER_SEASON,
-  HEIRLOOM_CROPS,
-  SEASONS,
-  WEATHER_TYPES,
-  getCropsForSeason,
-} from '../data/crops-and-seasons.js';
+import { CROP_BY_ID, HEIRLOOM_CROPS, getCropsForSeason } from '../data/heirloom-crops.js';
+import { DAYS_PER_SEASON, SEASONS, SEASON_ORDER, WEATHER_TYPES } from '../data/seasons-and-weather.js';
 
 export const HONEY_ITEM_ID = 'golden_honey';
 
@@ -16,7 +10,7 @@ export const MARKET_EXTRA_ITEMS = {
     id: HONEY_ITEM_ID,
     name: 'Linden Honey',
     shortName: 'Honey Jar',
-    basePrice: 36,
+    basePrice: 38,
     accentColor: '#e6a026',
     secondaryColor: '#fff0be',
     blurb: 'Warm amber wildflower honey harvested from your Cedar Beehive.',
@@ -50,8 +44,8 @@ export class WeatherAndMarketEngine {
   }
 
   /**
-   * Builds a complete 12-day weather forecast schedule for the requested season so players
-   * can plan sowing, watering, and Glass Cloche placement ahead of storms or frost.
+   * Builds a deterministic 12-day weather forecast schedule across any of the 4 seasons
+   * so gardeners can time sowing, watering, and Glass Cloche placement ahead of rain or frost.
    */
   generateSeasonForecast(seasonId) {
     const season = SEASONS[seasonId] || SEASONS.spring;
@@ -61,12 +55,10 @@ export class WeatherAndMarketEngine {
     const days = [];
 
     for (let day = 1; day <= DAYS_PER_SEASON; day++) {
-      // Day 1 always opens on bright welcoming sun so the first sow feels inviting
       if (day === 1) {
-        days.push('sunny');
+        days.push(seasonId === 'winter' ? 'snow' : 'sunny');
         continue;
       }
-      // Guarantee at least one Rainshower by Day 3-4 in Spring so players experience automatic watering
       if (seasonId === 'spring' && day === 4) {
         days.push('rain');
         continue;
@@ -76,6 +68,10 @@ export class WeatherAndMarketEngine {
         continue;
       }
       if (seasonId === 'autumn' && day === 6) {
+        days.push('frost');
+        continue;
+      }
+      if (seasonId === 'winter' && day === 5) {
         days.push('frost');
         continue;
       }
@@ -89,8 +85,7 @@ export class WeatherAndMarketEngine {
           break;
         }
       }
-      // Avoid 3 consecutive frost days
-      if (picked === 'frost' && days.length >= 1 && days[days.length - 1] === 'frost') {
+      if (picked === 'frost' && days.length >= 1 && days[days.length - 1] === 'frost' && seasonId !== 'winter') {
         picked = 'sunny';
       }
       days.push(picked);
@@ -114,7 +109,8 @@ export class WeatherAndMarketEngine {
     if (dayNumber < DAYS_PER_SEASON) {
       return this.getWeatherForDay(seasonId, dayNumber + 1);
     }
-    const nextSeason = seasonId === 'spring' ? 'summer' : seasonId === 'summer' ? 'autumn' : 'spring';
+    const idx = SEASON_ORDER.indexOf(seasonId);
+    const nextSeason = SEASON_ORDER[(idx + 1 + SEASON_ORDER.length) % SEASON_ORDER.length];
     return this.getWeatherForDay(nextSeason, 1);
   }
 
@@ -154,10 +150,6 @@ export class WeatherAndMarketEngine {
     this.supplyPressure[itemId] = Math.min(0.28, current + quantity * 0.035);
   }
 
-  /**
-   * Updates daily crop market prices cleanly based on seasonal demand, gentle drift,
-   * yesterday's supply sold, and today's +35% Spotlight Chalkboard crop.
-   */
   rollDailyMarketPrices(seasonId, dayNumber, isInitial = false) {
     if (!isInitial) {
       this.pickSpotlightCrop(seasonId, dayNumber);

@@ -2,27 +2,30 @@
 
 [![make.fun · best-gardening-game-20261201-2200](https://make.fun/badge/best-gardening-game-20261201-2200.svg)](https://make.fun/bounty/best-gardening-game-20261201-2200?utm_source=github&utm_medium=readme&utm_campaign=best-gardening-game-20261201-2200)
 [![rank](https://make.fun/badge/best-gardening-game-20261201-2200/nhphan0505/lindenwell-garden/rank.svg)](https://make.fun/bounty/best-gardening-game-20261201-2200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-gardening-game-20261201-2200)
-[![reward](https://make.fun/badge/best-gardening-game-20261201-2200/nhphan0505/lindenwell-garden/reward.svg)](https://make.fun/bounty/best-gardening-game-20261201-2200?utm_source=github&utm_medium=readme&utm_campaign=best-gardening-game-20261201-2200)
+[![reward](https://make.fun/badge/best-gardening-game-20261201-2200/nhphan0505/lindenwell-garden/reward.svg)](https://make.fun/bounty/best-gardening-game-20261201-2200/reward?utm_source=github&utm_medium=readme&utm_campaign=best-gardening-game-20261201-2200)
 
-**Lindenwell Garden** is an original, 100% offline HTML5 Canvas 2.5D botanical gardening game built across 12 clean ES modules with zero external network requests. Tend sunlit raised cedar beds through **Spring, Summer, and Autumn**, carry living soil moisture and compost fertility across days, pour water with a hammered-copper watering can refilled at the mossy stone well, attract bees with blooming pollinator flowers, place Copper Sprinklers, Cedar Beehives, and Glass Cloches, and sell star-quality harvests on the dynamic daily Farmers' Market.
+**Lindenwell Garden** is an original, 100% offline HTML5 Canvas 2.5D botanical conservatory gardening game built across 15 focused ES modules with zero external network requests. Tend full-bleed raised cedar beds across all **4 full seasons (Spring, Summer, Autumn, and Winter)** with **24 original heirloom crops**, persistent **N-P-K soil chemistry, moisture, and crop rotation** that carry between days, a gloved gardener's hand pouring a hammered-copper watering can refilled at the mossy Stone Well, **Villager Orders & Harvest Fair Ribbons**, **Copper Drip Lines, Sprinklers, Cedar Beehives, Glass Cloches, and a Heated Conservatory Glasshouse**, plus tactile Web Audio SFX and gentle garden ambience.
 
-![Lindenwell Garden — Thriving Terrace](./screenshots/01-cover-thriving-garden.jpg)
+![Lindenwell Garden — Thriving Conservatory](./screenshots/01-cover-thriving-garden.jpg)
 
-## Architecture (12 ES Modules + Vellum HUD)
+## Architecture (15 Single-Responsibility ES Modules)
 
-- `game/index.html` & `game/styles/botanical-hud.css` — Sunlit Botanical Vellum 4-edge HUD leaving the raised garden beds as the central hero
-- `game/main-garden.js` — 60fps game loop, keyboard (`1–6`, `WASD`/Arrows, `Space`, `E`, `R`, `B`, `M`) and pointer controls
-- `game/data/crops-and-seasons.js` — 15 original heirloom crops across Spring, Summer & Autumn (fast roots, multi-harvest berries/vines, pollinator & pest-warding flowers)
-- `game/simulation/soil-and-moisture.js` — Persistent soil moisture, compost mulch, drainage, waterlogging, weeds & pests carried between days
-- `game/simulation/weather-and-market.js` — Seeded 12-day seasonal weather forecast (Sunny, Rainshower, Warm Breeze, Dew Frost, Sunburst) & dynamic daily market surges
-- `game/simulation/garden-world.js` — 12-to-16 cedar bed grid, adjacency pollination & sprinkler auras, workshop structures, and `advanceDay()` overnight ledger
-- `game/simulation/garden-presets-and-save.js` — LocalStorage almanac auto-save and deterministic simulation scenarios
-- `game/entities/gardener-tools-and-hand.js` — 6 hand tools with copper watering can tilt & droplet arc physics
-- `game/rendering/botanical-crop-sprites.js` — Procedural botanical sprites across all 5 visual growth stages + cached HUD icons
-- `game/rendering/courtyard-scenery-painter.js` — Cached sunlit limestone terrace, stone garden wall, Stone Well, Market Chalkboard & Compost Bin
-- `game/rendering/garden-canvas-renderer.js` — 2.5D cedar raised beds, dynamic soil visuals, cloches, pollinators, weather & watering can in hand
-- `game/audio/garden-ambience-synth.js` — Offline Web Audio API procedural garden sound effects
-- `game/ui/hud-calendar-inventory.js` — Season Calendar Ribbon, Seed Satchel, Harvest Basket, Oak Tool Dock, Morning Ledger & 15-Crop Almanac
+- `game/index.html` & `game/styles/botanical-hud.css` — Full-bleed conservatory layout with slim Top Calendar Ribbon and Unified Bottom Oak Potting-Bench (Seed Satchel | Tools | Harvest Basket) leaving ~79% of the screen to the living garden
+- `game/main-garden.js` — 60fps game controller, keyboard (`1–6`, `WASD`/Arrows, `Space`, `E`, `R`, `B`, `M`, `Q`) and pointer interactions
+- `game/data/seasons-and-weather.js` — 4 seasons (`Spring`, `Summer`, `Autumn`, `Winter`), 6 weather types, 6 hand tools, and 7 conservatory upgrades
+- `game/data/heirloom-crops.js` — 24 original heirloom crops spanning fast cash-flow roots, nitrogen-fixing legumes, multi-harvest vines/berries, pollinator flowers, and Fair trophies
+- `game/simulation/soil-and-moisture.js` — Persistent soil moisture, N-P-K nutrients, nitrogen fixation, crop rotation bonuses, compost mulch, drainage, weeds & pests carried overnight
+- `game/simulation/weather-and-market.js` — Seeded 12-day seasonal weather forecasts (Sun, Rain, Breeze, Frost, Snow, Sunburst) & dynamic daily Farmers' Market surges
+- `game/simulation/villager-orders-and-fair.js` — Seasonal Villager Orders, Harvest Fair ribbon scoring, and empty-bed Plant-Now vs. Season-Rewards advisor
+- `game/simulation/garden-world.js` — 12-to-16 raised cedar bed grid, pollination & irrigation auras, Glasshouse warmth, and overnight `advanceDay()` ledger
+- `game/simulation/garden-presets-and-save.js` — LocalStorage almanac auto-save and deterministic multi-day showcase scenarios
+- `game/entities/gardener-tools-and-hand.js` — 6 hand tools with copper watering can tilt, sparkling droplet arc physics & harvest popups
+- `game/rendering/botanical-crop-sprites.js` — Procedural botanical sprites for all 24 crops across all 5 visual growth stages + cached HUD icons
+- `game/rendering/bed-and-structures-painter.js` — 2.5D cedar raised beds with dual Water + N-P-K gauges, Drip Lines, Sprinklers, Beehives, Cloches & gloved Copper Watering Can in hand
+- `game/rendering/courtyard-scenery-painter.js` — Cached 4-season conservatory skyline, arched pergola with lanterns, cobblestone parterre, Stone Well, Villager Order Noticeboard, Striped-Awning Market Chalkboard & Compost Bin
+- `game/rendering/garden-canvas-renderer.js` — Full-bleed layout compositor, hit-testing, pollinators, weather particles (rain/snow/petals) & floating popups
+- `game/audio/garden-sfx-and-ambience.js` — Offline Web Audio API tactile gardening SFX (sow, pour, refill, dig, compost, snip, harvest chime, coin, bell, fair fanfare) & gentle breeze ambience
+- `game/ui/hud-calendar-inventory.js` — 4-Season Calendar Ribbon, Bottom Potting-Bench HUD, Bold Bed N-P-K Advisor, Morning Ledger & 24-Crop Almanac
 
 ## Run it
 

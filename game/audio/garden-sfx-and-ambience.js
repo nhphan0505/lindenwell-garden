@@ -1,10 +1,38 @@
-// 100% offline Web Audio API synthesizer for tactile cozy garden sound effects.
+// 100% offline Web Audio API tactile gardening sound effects (sowing, watering pour, well refill,
+// trowel dig, compost rustle, shears snip, star harvest chime, coin sell, dawn bell, fair fanfare)
+// plus gentle toggleable courtyard breeze ambience.
 
-export class GardenAmbienceSynth {
+export function createGardenSoundEngine() {
+  return new GardenSfxAndAmbienceEngine();
+}
+
+export function playSowSeedSound(engine) {
+  engine?.playSowSeed();
+}
+
+export function playWaterPourSound(engine) {
+  engine?.playWaterPour();
+}
+
+export function playHarvestPopSound(engine, starred = false) {
+  engine?.playHarvest(starred);
+}
+
+export function playCoinClinkSound(engine) {
+  engine?.playCoinSell();
+}
+
+export function playFairFanfareSound(engine) {
+  engine?.playFairFanfare();
+}
+
+export class GardenSfxAndAmbienceEngine {
   constructor() {
     this.ctx = null;
     this.muted = false;
     this.noiseBuffer = null;
+    this.ambienceGain = null;
+    this.ambienceStarted = false;
   }
 
   unlock() {
@@ -13,15 +41,19 @@ export class GardenAmbienceSynth {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
-      this.noiseBuffer = this.buildPinkNoiseBuffer(this.ctx, 0.8);
+      this.noiseBuffer = this.buildPinkNoiseBuffer(this.ctx, 1.2);
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    this.startGentleBreezeAmbience();
   }
 
   toggleMute() {
     this.muted = !this.muted;
+    if (this.ambienceGain && this.ctx) {
+      this.ambienceGain.gain.setTargetAtTime(this.muted ? 0.0001 : 0.018, this.ctx.currentTime, 0.08);
+    }
     return this.muted;
   }
 
@@ -42,6 +74,27 @@ export class GardenAmbienceSynth {
     return buffer;
   }
 
+  startGentleBreezeAmbience() {
+    if (this.ambienceStarted || !this.ctx || !this.noiseBuffer) return;
+    this.ambienceStarted = true;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 360;
+
+    const gain = this.ctx.createGain();
+    gain.gain.value = this.muted ? 0.0001 : 0.018;
+    this.ambienceGain = gain;
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    src.start();
+  }
+
   playWaterPour() {
     if (this.muted) return;
     this.unlock();
@@ -54,7 +107,7 @@ export class GardenAmbienceSynth {
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.setValueAtTime(1150, now);
-    filter.frequency.exponentialRampToValueAtTime(1750, now + 0.18);
+    filter.frequency.exponentialRampToValueAtTime(1820, now + 0.18);
     filter.frequency.exponentialRampToValueAtTime(920, now + 0.44);
     filter.Q.value = 1.6;
 
@@ -69,8 +122,7 @@ export class GardenAmbienceSynth {
     src.start(now);
     src.stop(now + 0.48);
 
-    // Subtle droplet plink overtone
-    this.playTone(760, 1120, 0.11, 'sine', 0.05, 0.08);
+    this.playTone(760, 1140, 0.11, 'sine', 0.055, 0.08);
   }
 
   playWellRefill() {
@@ -112,6 +164,15 @@ export class GardenAmbienceSynth {
     this.playTone(1318.51, 1318.51, 0.22, 'sine', 0.085, 0.07);
   }
 
+  playFairFanfare() {
+    if (this.muted) return;
+    this.unlock();
+    const chord = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    chord.forEach((freq, idx) => {
+      this.playTone(freq, freq, 0.3, 'triangle', 0.085, idx * 0.07);
+    });
+  }
+
   playCompost() {
     if (this.muted) return;
     this.unlock();
@@ -129,7 +190,6 @@ export class GardenAmbienceSynth {
   playEndDayBell() {
     if (this.muted) return;
     this.unlock();
-    // Warm twilight conservatory chime -> gentle dawn resolve
     this.playTone(392.0, 390.0, 0.42, 'sine', 0.09, 0);
     this.playTone(493.88, 492.0, 0.48, 'sine', 0.08, 0.14);
     this.playTone(587.33, 588.0, 0.56, 'triangle', 0.075, 0.28);
